@@ -57,8 +57,8 @@ for other shells and permanent configuration:
 eval "$(tmux-path-store --bash)"
 ```
 
-Inside tmux, give your window a project name and try these commands with your own
-project paths:
+Inside tmux, name the window after your project — the window name is the store
+tag — and try these commands with your own project paths:
 
 ```bash
 tmux rename-window board-rev-a
@@ -74,9 +74,13 @@ f0                        # Open the saved file in your editor
 ```
 
 > [!IMPORTANT]
-> Bookmarks are keyed by the exact window name, shared across tmux sessions.
-> Reusing a name reuses its bookmarks. Renaming a window leaves its bookmarks
-> under the previous name, so use stable, distinct project names.
+> Bookmarks belong to the **name**, not to the tmux window. A name is a store
+> tag: it is shared across tmux sessions and outlives the window that created
+> it. Renaming a window does not move its bookmarks — the window's context
+> switches to the new tag, while the old bookmarks stay under the previous name
+> and remain reachable with `ld <old-name>` or `TMUX_WINDOW=<old-name>`.
+> Reusing the old name reattaches them. This is intentional: choose stable names
+> for projects whose bookmarks you want to keep.
 
 ## Shell setup
 
@@ -204,6 +208,22 @@ they were saved and last used:
 Older list and version-1 formats are migrated on the next write. `recent` ranks
 the current window's entries by `last_used`, then `saved_at`.
 
+### Names are store tags, not windows
+
+The top-level keys are name tags, not live tmux windows. A tag is created the
+first time you save into that name and survives the window, session, and server
+that created it. The current window only selects which tag a shortcut reads and
+writes; it does not own the tag.
+
+Renaming a tmux window therefore changes the window's context to the new tag
+instead of rewriting the store. The bookmarks under the old name stay there and
+are still reachable — list them with `ld <old-name>`/`lf <old-name>`, read them
+with `TMUX_WINDOW=<old-name>`, or rename the window back (or give another window
+that name) to use them again. Nothing is migrated, merged, or deleted by a
+rename, and there is no rename sub-command: moving bookmarks between tags is a
+deliberate `sd`/`sf` save under the other name. A window resolves to exactly one
+tag at a time, so two windows sharing a name share that tag's bookmarks.
+
 The CLI also works without the shortcuts:
 
 ```bash
@@ -217,6 +237,30 @@ tmux-path-store open-files 0
 `get-dir` and `get-file` return newline-terminated paths by default; use `--json`
 for a JSON string or `--null` for NUL-terminated output. Check the exit status
 before consuming output; diagnostics go to stderr.
+
+Listings accept `--json` as their first argument:
+
+```bash
+tmux-path-store list-dirs --json [window ...]
+tmux-path-store list-files --json [window ...]
+tmux-path-store list-windows --json
+tmux-path-store recent --json [count]
+```
+
+Window listings print the same document shape as `db.json`, limited to the
+requested slot kind; unset slots are absent instead of empty, and slots keep
+their `saved_at`/`last_used` metadata:
+
+```json
+{"version": 2, "windows": {"board-rev-a": {"dirs": {"0": {"path": "/work/board-rev-a", "saved_at": 1790000000000000000}}}}}
+```
+
+`list-windows --json` prints `{"windows": [{"name": ..., "dirs": 2, "files": 1, "last_used": 179}]}`
+with slot counts and the newest activity stamp, and `recent --json` prints
+`[{"kind": "dir", "slot": 0, "path": ..., "saved_at": ..., "last_used": ...}]`.
+Unknown window names warn on stderr and are omitted from the JSON, so stdout
+stays parseable; failures still exit 1 with nothing on stdout. `lda --json` and
+`lfa --json` accept the flag after the internal `__all__` marker.
 
 Set `TMUX_WINDOW` to select a saved window explicitly in scripts:
 

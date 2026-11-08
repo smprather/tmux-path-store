@@ -37,6 +37,7 @@ SlotMap = dict[str, SlotEntry]
 WindowEntry = dict[str, SlotMap]
 Db = dict[str, WindowEntry]
 LISTING_SUB_CMDS = ("list-dirs", "list-files")
+JSON_LISTING_SUB_CMDS = frozenset((*LISTING_SUB_CMDS, "list-windows", "recent"))
 WRITE_SUB_CMDS = frozenset(
     {
         "set-dir",
@@ -140,6 +141,60 @@ def print_window_contents(db: Db, window_name: str, ford: str) -> None:
         print(f"  {index}: {entry['path'] if entry else ''}")
 
 
+def split_json_flag(args: list[str]) -> tuple[list[str], bool]:
+    """Accept ``--json`` first; ``lda --json`` arrives as ``__all__ --json``."""
+    if args[:1] == ["--json"]:
+        return args[1:], True
+    if args[:2] == ["__all__", "--json"]:
+        return ["__all__", *args[2:]], True
+    return args, False
+
+
+def ordered_slots(slots: SlotMap) -> SlotMap:
+    """Sparse slot map with slots in numeric order; unset slots stay absent."""
+    return {key: slots[key] for key in sorted(slots, key=int)}
+
+
+def print_listing_json(db: Db, targets: list[str], ford: str) -> None:
+    """Emit the same document shape as db.json, limited to the requested slots."""
+    windows = {name: {ford: ordered_slots(db[name][ford])} for name in targets if name in db}
+    print(json.dumps({"version": DB_VERSION, "windows": windows}))
+
+
+def windows_catalog(db: Db) -> list[dict[str, object]]:
+    """One record per name tag: slot counts plus the newest activity stamp."""
+    catalog: list[dict[str, object]] = []
+    for name in sorted(db):
+        record: dict[str, object] = {"name": name}
+        stamps: list[int] = []
+        for key in FORD_KEYS:
+            record[key] = len(db[name][key])
+            stamps.extend(entry.get("last_used") or entry.get("saved_at") or 0 for entry in db[name][key].values())
+        newest = max(stamps, default=0)
+        if newest:
+            record["last_used"] = newest
+        catalog.append(record)
+    return catalog
+
+
+def recent_records(db: Db, window: str, count: int) -> list[dict[str, object]]:
+    """Recently used slots, ranked by last_used then saved_at, newest first."""
+    ranked: list[tuple[int, str, int, SlotEntry]] = []
+    for kind, key in (("dir", "dirs"), ("file", "files")):
+        for raw_slot, entry in db[window][key].items():
+            stamp = entry.get("last_used") or entry.get("saved_at") or 0
+            ranked.append((stamp, kind, int(raw_slot), entry))
+    ranked.sort(key=lambda item: (-item[0], item[1], item[2]))
+    records: list[dict[str, object]] = []
+    for _, kind, slot, entry in ranked[:count]:
+        record: dict[str, object] = {"kind": kind, "slot": slot, "path": entry["path"]}
+        for field in ("saved_at", "last_used"):
+            if (value := entry.get(field)) is not None:
+                record[field] = value
+        records.append(record)
+    return records
+
+
 def print_help() -> None:
     mode_width = max(len("Mode"), *(len(mode) for mode, _, _ in g_help_rows))
     alias_width = max(len("Alias"), *(len(alias) for _, alias, _ in g_help_rows))
@@ -151,6 +206,7 @@ def print_help() -> None:
     for mode, alias, action in g_help_rows:
         print(f"{mode.ljust(mode_width)}  {alias.ljust(alias_width)}  {action}")
     print()
+    print("Listings:      add --json to ld, lf, lda, lfa, lw, or recent for machine-readable output")
     print('POSIX shells:  eval "$(tmux-path-store --bash)"   or --zsh/--sh/--dash/--ksh/--mksh')
     print("csh/tcsh:      eval `tmux-path-store --csh`")
     print("fish:          tmux-path-store --fish | source")
@@ -463,7 +519,7 @@ def needs_current_window(sub_cmd: str, args: list[str]) -> bool:
     return not (sub_cmd in (*LISTING_SUB_CMDS, "delete-window") and args)
 
 
-def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: str) -> bool:
+def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: str, as_json: bool = False) -> bool:
     """Run the sub-command against db; return True when the db must be written."""
     if sub_cmd == "csh-cd":
         assert window is not None
@@ -479,19 +535,24 @@ def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: st
     elif sub_cmd in LISTING_SUB_CMDS:
         if args == ["__all__"]:
             # Print the current window contents last, when it has an entry
-            for window_name in sorted(name for name in db if name != window):
-                print_window_contents(db, window_name, ford)
+            targets = sorted(name for name in db if name != window)
             if window is not None and window in db:
-                print_window_contents(db, window, ford)
+                targets.append(window)
         elif args:
+            targets = []
             for window_name in args:
                 if window_name in db:
-                    print_window_contents(db, window_name, ford)
+                    targets.append(window_name)
                 else:
                     wprint(f"Window {window_name} has not been defined.")
         else:
             assert window is not None
-            print_window_contents(db, window, ford)
+            targets = [window]
+        if as_json:
+            print_listing_json(db, targets, ford)
+        else:
+            for window_name in targets:
+                print_window_contents(db, window_name, ford)
 
     elif sub_cmd == "set-dir":
         assert window is not None
@@ -547,19 +608,20 @@ def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: st
         assert window is not None
         require_args(args, 0, 1, "recent [<count>]")
         count = parse_count(args[0]) if args else 2 * SLOTS
-        recent: list[tuple[int, str, int, str]] = []
-        for kind, key in (("dir", "dirs"), ("file", "files")):
-            for raw_slot, entry in db[window][key].items():
-                stamp = entry.get("last_used") or entry.get("saved_at") or 0
-                recent.append((stamp, kind, int(raw_slot), entry["path"]))
-        recent.sort(key=lambda item: (-item[0], item[1], item[2]))
-        for _, kind, slot, path in recent[:count]:
-            print(f"{kind} {slot} {path}")
+        records = recent_records(db, window, count)
+        if as_json:
+            print(json.dumps(records))
+        else:
+            for record in records:
+                print(f"{record['kind']} {record['slot']} {record['path']}")
 
     elif sub_cmd == "list-windows":
-        print("Windows:")
-        for window_name in sorted(db):
-            print("  ", window_name)
+        if as_json:
+            print(json.dumps({"windows": windows_catalog(db)}))
+        else:
+            print("Windows:")
+            for window_name in sorted(db):
+                print("  ", window_name)
 
     elif sub_cmd == "delete-window":
         deleted = False
@@ -607,6 +669,10 @@ def cli() -> None:
     if sub_cmd not in KNOWN_SUB_CMDS:
         eprint(f"Unrecognized sub-command '{sub_cmd}'.")
 
+    as_json = False
+    if sub_cmd in JSON_LISTING_SUB_CMDS:
+        args, as_json = split_json_flag(args)
+
     ford = FORD_BY_SUB_CMD.get(sub_cmd, "")
     window = resolve_window() if needs_window_key(sub_cmd, args) else None
     if window is None and wants_optional_window(sub_cmd, args):
@@ -626,7 +692,7 @@ def cli() -> None:
                 require_args(args, 1, None, "open-files <index> [<index> ...]")
                 editor_args = editor_arguments() + selected_files(args, window, db)
                 save_db(path, db)
-            elif dispatch(sub_cmd, args, window, db, ford):
+            elif dispatch(sub_cmd, args, window, db, ford, as_json):
                 save_db(path, db)
         if editor_args is not None:
             result = subprocess.run(editor_args, check=False)

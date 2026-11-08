@@ -307,6 +307,126 @@ class TmuxPathStoreTestCase(unittest.TestCase):
         before = self._write_db(self._seed()).read_bytes()
         self._expect_clean_failure(["recent", "-1"], "out of range", before=before)
 
+    # ------------------------------------------------------ json listings
+
+    def test_list_dirs_json_projects_the_db_shape(self):
+        db = {
+            "alpha": {
+                "dirs": {"0": {"path": "/tmp/a0", "saved_at": 10, "last_used": 20}, "3": {"path": "/tmp/a3"}},
+                "files": {"0": {"path": "/tmp/f0"}},
+            }
+        }
+        result = self._run_cli(["tmux-path-store", "list-dirs", "--json"], db=db)
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "version": module.DB_VERSION,
+                "windows": {
+                    "alpha": {
+                        "dirs": {
+                            "0": {"path": "/tmp/a0", "saved_at": 10, "last_used": 20},
+                            "3": {"path": "/tmp/a3"},
+                        }
+                    }
+                },
+            },
+        )
+
+    def test_list_files_json_keeps_paths_with_spaces(self):
+        db = {
+            "alpha": {
+                "dirs": {},
+                "files": {
+                    "2": {"path": "/tmp/two words/f"},
+                    "0": {"path": "/tmp/zero"},
+                },
+            }
+        }
+        result = self._run_cli(["tmux-path-store", "list-files", "--json", "alpha"], db=db)
+        self.assertEqual(result.rc, 0, result.stderr)
+        files = json.loads(result.stdout)["windows"]["alpha"]["files"]
+        self.assertEqual(list(files), ["0", "2"])
+        self.assertEqual(files["2"], {"path": "/tmp/two words/f"})
+
+    def test_list_dirs_json_all_puts_the_current_window_last(self):
+        result = self._run_cli(["tmux-path-store", "list-dirs", "--json", "__all__"], db=self._seed())
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(list(json.loads(result.stdout)["windows"]), ["beta", "alpha"])
+
+    def test_lda_json_accepts_the_flag_after_the_all_marker(self):
+        result = self._run_cli(["tmux-path-store", "list-dirs", "__all__", "--json"], db=self._seed())
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(list(json.loads(result.stdout)["windows"]), ["beta", "alpha"])
+
+    def test_listing_json_warns_about_unknown_windows_and_stays_parseable(self):
+        result = self._run_cli(["tmux-path-store", "list-dirs", "--json", "ghost", "alpha"], db=self._seed())
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(list(json.loads(result.stdout)["windows"]), ["alpha"])
+        self.assertIn("ghost", result.stderr)
+
+    def test_listing_json_for_a_named_window_does_not_query_tmux(self):
+        result = self._run_cli(
+            ["tmux-path-store", "list-files", "--json", "beta"],
+            db=self._seed(),
+            tmux_window=None,
+            run_side_effect=AssertionError("tmux discovery must not run"),
+            check_output_side_effect=AssertionError("tmux must not be queried"),
+        )
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["windows"]["beta"]["files"], {})
+
+    def test_list_windows_json_reports_counts_and_the_newest_stamp(self):
+        db = {
+            "beta": {"dirs": {"0": {"path": "/d0", "saved_at": 10, "last_used": 50}}, "files": {}},
+            "alpha": {
+                "dirs": {"0": {"path": "/d0"}, "1": {"path": "/d1"}},
+                "files": {"0": {"path": "/f0", "saved_at": 60}},
+            },
+        }
+        result = self._run_cli(["tmux-path-store", "list-windows", "--json"], db=db, tmux_window=None)
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "windows": [
+                    {"name": "alpha", "dirs": 2, "files": 1, "last_used": 60},
+                    {"name": "beta", "dirs": 1, "files": 0, "last_used": 50},
+                ]
+            },
+        )
+
+    def test_list_windows_json_on_an_empty_db(self):
+        result = self._run_cli(["tmux-path-store", "list-windows", "--json"], db={}, tmux_window=None)
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"windows": []})
+
+    def test_recent_json_keeps_ordering_fields_and_paths_with_spaces(self):
+        db = {
+            "alpha": {
+                "dirs": {
+                    "0": {"path": "/d0", "saved_at": 10, "last_used": 50},
+                    "1": {"path": "/dir with spaces/d1", "saved_at": 30},
+                },
+                "files": {"0": {"path": "/f0", "saved_at": 60}},
+            }
+        }
+        result = self._run_cli(["tmux-path-store", "recent", "--json", "3"], db=db)
+        self.assertEqual(result.rc, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            [
+                {"kind": "file", "slot": 0, "path": "/f0", "saved_at": 60},
+                {"kind": "dir", "slot": 0, "path": "/d0", "saved_at": 10, "last_used": 50},
+                {"kind": "dir", "slot": 1, "path": "/dir with spaces/d1", "saved_at": 30},
+            ],
+        )
+
+    def test_recent_json_still_rejects_a_negative_limit(self):
+        before = self._write_db(self._seed()).read_bytes()
+        self._expect_clean_failure(["recent", "--json", "-1"], "out of range", before=before)
+
+
     # ------------------------------------------------ state dir / discovery
 
     def test_state_dir_honors_xdg_state_home(self):
