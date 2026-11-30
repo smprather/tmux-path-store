@@ -104,7 +104,7 @@ def script_name(argv0: str) -> str:
 g_script = script_name(sys.argv[0] if sys.argv else "")
 
 g_help_rows = (
-    ("Navigate", "cdh", "cd home directory (same as cd0)"),
+    ("Navigate", "cdh", "cd home directory (same as cd0); falls back to $TMUX_PATH_STORE_DEFAULT_HOME or $HOME when unset"),
     ("Navigate", "cd[0-9]", "cd to directory #"),
     ("Navigate", "f[0-9]", "Edit file # with $EDITOR"),
     ("Navigate", "ef <#> ...", "Edit file(s) # with $EDITOR"),
@@ -221,6 +221,25 @@ def print_version() -> None:
     except PackageNotFoundError:
         dist_version = "(unknown: running from a source checkout)"
     print(f"{DISTRIBUTION_NAME} {dist_version}")
+
+
+DEFAULT_HOME_ENV = "TMUX_PATH_STORE_DEFAULT_HOME"
+
+
+def default_home() -> str:
+    """Home-directory fallback for an unset home slot: $TMUX_PATH_STORE_DEFAULT_HOME, else $HOME."""
+    configured = os.environ.get(DEFAULT_HOME_ENV)
+    if configured and configured.strip():
+        return os.path.abspath(configured)
+    return os.environ.get("HOME") or str(Path.home())
+
+
+def home_slot_request(sub_cmd: str, args: list[str]) -> bool:
+    """True when the command reads the home slot (dirs 0), which falls back to the default home."""
+    if sub_cmd not in ("get-dir", "csh-cd"):
+        return False
+    index = next((arg for arg in args if arg not in ("--json", "--null")), None)
+    return index == "0"
 
 
 def state_dir() -> Path:
@@ -525,8 +544,11 @@ def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: st
         assert window is not None
         require_args(args, 1, 1, "csh-cd <index>")
         index = parse_index(args[0])
-        entry = db[window][ford].get(str(index))
+        entry = db.get(window, empty_entry())[ford].get(str(index))
         if entry is None:
+            if index == 0:
+                print(shells.csh_cd_script(default_home()))
+                return False
             eprint(f"Directory {args[0]} is not defined for window '{window}'.")
         entry["last_used"] = now_ns()
         print(shells.csh_cd_script(entry["path"]))
@@ -592,17 +614,21 @@ def dispatch(sub_cmd: str, args: list[str], window: str | None, db: Db, ford: st
             args = args[1:]
         require_args(args, 1, 1, f"{sub_cmd} <index>")
         index = parse_index(args[0])
-        entry = db[window][ford].get(str(index))
+        entry = db.get(window, empty_entry())[ford].get(str(index))
         if entry is None:
-            kind = "File" if ford == "files" else "Directory"
-            eprint(f"{kind} {index} is not defined for window '{window}'.")
-        entry["last_used"] = now_ns()
-        lookup = entry["path"]
+            if sub_cmd == "get-dir" and index == 0:
+                lookup = default_home()
+            else:
+                kind = "File" if ford == "files" else "Directory"
+                eprint(f"{kind} {index} is not defined for window '{window}'.")
+        else:
+            lookup = entry["path"]
+            entry["last_used"] = now_ns()
         if output_format == "--json":
             print(json.dumps(lookup))
         else:
             print(lookup, end="\0" if output_format == "--null" else "\n")
-        return True
+        return entry is not None
 
     elif sub_cmd == "recent":
         assert window is not None
@@ -682,7 +708,12 @@ def cli() -> None:
         editor_args = None
         with db_lock(sub_cmd in WRITE_SUB_CMDS):
             db = load_db(path)
-            if window is not None and needs_current_window(sub_cmd, args) and window not in db:
+            if (
+                window is not None
+                and needs_current_window(sub_cmd, args)
+                and window not in db
+                and not home_slot_request(sub_cmd, args)
+            ):
                 eprint(
                     f"Window {window} is not in the db. Use set-dir/set-file to init this window.\n"
                     "You should have shd/sd/sf aliases to these sub-commands."

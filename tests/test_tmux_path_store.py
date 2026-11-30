@@ -268,6 +268,63 @@ class TmuxPathStoreTestCase(unittest.TestCase):
         entry = self._read_windows()["alpha"]["dirs"]["0"]
         self.assertEqual(entry, {"path": "/tmp/a0", "last_used": 222})
 
+    def test_get_dir_empty_home_slot_prints_home(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(["tmux-path-store", "get-dir", "0"], db=db)
+        self.assertEqual((result.rc, result.stdout, result.stderr), (0, f"{self.home_dir}\n", ""))
+        self.assertNotIn("0", self._read_windows()["alpha"]["dirs"])
+    def test_get_dir_home_fallback_uses_env_default(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(
+            ["tmux-path-store", "get-dir", "0"],
+            db=db,
+            env_extra={"TMUX_PATH_STORE_DEFAULT_HOME": "/custom/home"},
+        )
+        self.assertEqual((result.rc, result.stdout, result.stderr), (0, "/custom/home\n", ""))
+    def test_get_dir_home_fallback_ignores_blank_env(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(
+            ["tmux-path-store", "get-dir", "0"], db=db, env_extra={"TMUX_PATH_STORE_DEFAULT_HOME": ""}
+        )
+        self.assertEqual((result.rc, result.stdout), (0, f"{self.home_dir}\n"))
+    def test_get_dir_home_fallback_json_and_null(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(["tmux-path-store", "get-dir", "--json", "0"], db=db)
+        self.assertEqual((result.rc, result.stdout), (0, json.dumps(str(self.home_dir)) + "\n"))
+        result = self._run_cli(["tmux-path-store", "get-dir", "--null", "0"], db=db)
+        self.assertEqual((result.rc, result.stdout), (0, f"{self.home_dir}\0"))
+    def test_get_dir_empty_other_slots_still_fail(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(["tmux-path-store", "get-dir", "1"], db=db)
+        self.assertEqual(result.rc, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Directory 1 is not defined", result.stderr)
+    def test_get_file_empty_slot_still_fails(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(["tmux-path-store", "get-file", "0"], db=db)
+        self.assertEqual(result.rc, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("File 0 is not defined", result.stderr)
+    def test_get_dir_home_fallback_without_db_entry(self):
+        result = self._run_cli(["tmux-path-store", "get-dir", "0"], db={}, tmux_window="ghost")
+        self.assertEqual((result.rc, result.stdout, result.stderr), (0, f"{self.home_dir}\n", ""))
+        result = self._run_cli(["tmux-path-store", "get-dir", "1"], db={}, tmux_window="ghost")
+        self.assertEqual(result.rc, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("not in the db", result.stderr)
+    def test_csh_cd_home_fallback(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        with mock.patch.object(module.shells, "csh_cd_script", return_value="/tmp/fake.csh") as script:
+            result = self._run_cli(["tmux-path-store", "csh-cd", "0"], db=db)
+        script.assert_called_once_with(str(self.home_dir))
+        self.assertEqual((result.rc, result.stdout, result.stderr), (0, "/tmp/fake.csh\n", ""))
+        self.assertNotIn("0", self._read_windows()["alpha"]["dirs"])
+    def test_csh_cd_empty_other_slot_still_fails(self):
+        db = {"alpha": {"dirs": {}, "files": {}}}
+        result = self._run_cli(["tmux-path-store", "csh-cd", "1"], db=db)
+        self.assertEqual(result.rc, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Directory 1 is not defined", result.stderr)
     def test_open_files_records_last_used_for_selected_slots(self):
         with mock.patch.object(module.time, "time_ns", return_value=333):
             result = self._run_cli(["tmux-path-store", "open-files", "0"], db=self._seed())
@@ -640,7 +697,6 @@ class TmuxPathStoreTestCase(unittest.TestCase):
 
     def test_current_window_commands_still_require_a_db_entry(self):
         for argv in (
-            ["get-dir", "0"],
             ["open-files", "0"],
             ["reset-dir", "0"],
             ["swap-dirs", "0", "1"],

@@ -156,7 +156,7 @@ Directory and file slots are independent.
 | Shortcut                             | Action                                                                                              |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `shd`, `sdh`                         | Save the current directory as the project home (`sd0`)                                              |
-| `cdh`                                | Jump to the project home (`cd0`)                                                                    |
+| `cdh`                                | Jump to the project home (`cd0`); falls back to `$TMUX_PATH_STORE_DEFAULT_HOME` or `$HOME` when unset |
 | `sdN [directory]`                    | Save a directory; defaults to the current directory                                                 |
 | `sfN [file]`                         | Save an existing file; defaults to the most recently modified regular file in the current directory |
 | `cdN`                                | Jump to directory slot N                                                                            |
@@ -269,6 +269,9 @@ TMUX_WINDOW=board-rev-a tmux-path-store get-dir 0
 ```
 
 Otherwise, `TMUX_PANE` identifies the invoking pane's window when available.
+Set `TMUX_PATH_STORE_DEFAULT_HOME` to choose the directory `cdh`/`cd0` lands on
+when the home slot is unset; without it the fallback is `$HOME`. The default is
+computed, never stored: `ld`/`shd` still reflect only saved bookmarks.
 Commands that only read saved data (`lw`, `ld`/`lf` with explicit windows) work
 without a reachable tmux server. Resolving the active window outside tmux uses
 the server's most recently used client, so scripts should set `TMUX_WINDOW`.
