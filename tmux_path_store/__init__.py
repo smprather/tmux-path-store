@@ -239,7 +239,10 @@ def home_slot_request(sub_cmd: str, args: list[str]) -> bool:
     if sub_cmd not in ("get-dir", "csh-cd"):
         return False
     index = next((arg for arg in args if arg not in ("--json", "--null")), None)
-    return index == "0"
+    try:
+        return int(index) == 0 if index is not None else False
+    except ValueError:
+        return False
 
 
 def state_dir() -> Path:

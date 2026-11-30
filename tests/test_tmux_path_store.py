@@ -312,6 +312,9 @@ class TmuxPathStoreTestCase(unittest.TestCase):
         self.assertEqual(result.rc, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("not in the db", result.stderr)
+    def test_get_dir_home_fallback_accepts_non_canonical_zero(self):
+        result = self._run_cli(["tmux-path-store", "get-dir", "00"], db={}, tmux_window="ghost")
+        self.assertEqual((result.rc, result.stdout, result.stderr), (0, f"{self.home_dir}\n", ""))
     def test_csh_cd_home_fallback(self):
         db = {"alpha": {"dirs": {}, "files": {}}}
         with mock.patch.object(module.shells, "csh_cd_script", return_value="/tmp/fake.csh") as script:
